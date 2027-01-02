@@ -345,6 +345,21 @@ class TestKick(unittest.TestCase):
         self.assertEqual(kick.find_token({"data": {"token": "jwt"}}), "jwt")
         self.assertIsNone(kick.find_token({"data": {}}))
 
+    def test_endpoint_address_in_credentials(self):
+        """Réponse réelle de Kick (janvier 2027) : l'adresse est dans « credentials ».
+
+        Kick's real response (January 2027): the address is in "credentials"."""
+        def reply(url):
+            return {"data": {"connections": [{"credentials": {"url": url}, "provider": "centrifugo"}], "mode": "x"},
+                    "message": "success"}
+        ch = kick.KickChannel(lambda e: None, "xqc")
+        ch.info = {"channel_id": 1}
+        fallback = {"provider": "centrifugo", "endpoint": kick.DEFAULT_CENTRIFUGO}
+        with mock.patch.object(kick, "http", return_value=reply("wss://new.example/ws")):
+            self.assertEqual(ch._negotiate(), [{"url": "wss://new.example/ws", "provider": "centrifugo"}, fallback])
+        with mock.patch.object(kick, "http", return_value=reply(kick.DEFAULT_CENTRIFUGO)):
+            self.assertEqual(ch._negotiate(), [{"url": kick.DEFAULT_CENTRIFUGO, "provider": "centrifugo"}])
+
     def test_chat_message(self):
         ch = kick.KickChannel(lambda e: None, "xqc")
         msg = ch.chat_message(CHAT_EVENT)
@@ -898,7 +913,9 @@ class TestLiveCheck(unittest.TestCase):
         out = Path(tempfile.mkdtemp()) / "s.md"
         checks = {"twitch": lambda ch: (True, "ok"), "kick": lambda ch: (False, "down"),
                   "steamtv": lambda ch: (ch == "dota2", "x")}
-        with mock.patch.dict(self.lc.CHECKS, checks), mock.patch("builtins.print"):
+        with mock.patch.dict(self.lc.CHECKS, checks), mock.patch("builtins.print"), \
+                mock.patch.object(self.lc, "kick_channels", return_value=["a", "b"]), \
+                mock.patch.object(self.lc, "diagnose_kick", return_value="diag"):
             code = self.lc.main(["--summary", str(out)])
         text = out.read_text(encoding="utf-8")
         self.assertEqual(code, 1)
@@ -906,3 +923,36 @@ class TestLiveCheck(unittest.TestCase):
         self.assertIn("| kick | échec |", text)
         self.assertIn("| steamtv | OK |", text)
 
+    def kick_exit_code(self, results):
+        answers = iter(results)
+        with mock.patch.dict(self.lc.CHECKS, {"kick": lambda ch: (next(answers), "x")}), \
+                mock.patch("builtins.print"), mock.patch.object(self.lc, "diagnose_kick", return_value="diag"), \
+                mock.patch.object(self.lc, "kick_channels", return_value=["a", "b"]):
+            return self.lc.main(["--platform", "kick"])
+
+    def test_silent_offline_channels_are_not_an_outage(self):
+        self.assertEqual(self.kick_exit_code([None, None]), 0)
+        self.assertEqual(self.kick_exit_code([None, True]), 0)
+        self.assertEqual(self.kick_exit_code([None, False]), 1)
+        self.assertEqual(self.kick_exit_code([False, False]), 1)
+
+    def test_check_kick_silence_depends_on_live(self):
+        for watched, live, expected in (((True, 1, ""), False, True), ((True, 0, ""), True, False),
+                                        ((True, 0, ""), False, None), ((False, 0, "blocked"), False, False)):
+            conn = mock.Mock(info={"live": live})
+            conn.start.return_value = conn
+            with mock.patch.object(self.lc.kick, "KickChannel", return_value=conn), \
+                    mock.patch.object(self.lc, "_watch", return_value=watched):
+                self.assertIs(self.lc.check_kick("a")[0], expected)
+
+    def test_kick_channels_live_first_then_known(self):
+        def live(slug, viewers):
+            return {"viewer_count": viewers, "channel": {"slug": slug}}
+        data = {"data": {"livestreams": [live("small", 5), live("Big", 900), live("mid", 50)]}}
+        with mock.patch.object(self.lc, "http", return_value=data):
+            self.assertEqual(self.lc.kick_channels(), ["big", "mid", "small"])
+        with mock.patch.object(self.lc, "http", side_effect=[common.HttpError(403), data]), \
+                mock.patch("builtins.print"):
+            self.assertEqual(self.lc.kick_channels(), ["big", "mid", "small"])
+        with mock.patch.object(self.lc, "http", side_effect=common.HttpError(403)), mock.patch("builtins.print"):
+            self.assertEqual(self.lc.kick_channels(), self.lc.CHANNELS["kick"])

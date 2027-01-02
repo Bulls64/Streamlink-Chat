@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Daily check: false alarms about Kick.** It always tried the same five channels and took a silent chat for an outage, so it failed whenever those streamers were offline. It now tries the most watched channels live at that moment; if Kick does not give that list, connecting is enough when none of the known channels is live.
+- **Kick**: the server address given by Kick's negotiation is read again (it is now in `credentials`). Chats kept working because the built-in address is the same, but they would have stopped if Kick had changed servers.
+
 ## [0.4.0] - 2026-11-17
 
 ### Added
@@ -100,6 +104,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## Français
 
 ## [Non publié]
+
+### Corrigé
+- **Vérification quotidienne : fausses alertes sur Kick.** Elle essayait toujours les cinq mêmes chaînes et prenait un chat muet pour une panne : elle échouait donc quand ces streamers étaient hors ligne. Elle essaie maintenant les chaînes en direct les plus regardées du moment ; si Kick ne donne pas cette liste, une connexion réussie suffit quand aucune des chaînes connues n'est en direct.
+- **Kick** : l'adresse du serveur donnée par la négociation de Kick est de nouveau lue (elle est maintenant dans `credentials`). Les chats marchaient toujours car l'adresse intégrée est la même, mais ils se seraient arrêtés si Kick avait changé de serveur.
 
 ## [0.4.0] - 2026-11-17
 
