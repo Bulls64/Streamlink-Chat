@@ -20,7 +20,7 @@ PBS_SHA256=178d3d83b6e8e99285a65d3fce9c16b87952cc5efdb4d1a0e3ff3be18ff0fc9c
 TOOL_VERSION=1.9.1
 TOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 TCLTK_TAG=core-9-0-4                                   # = version de Tcl/Tk de python-build-standalone
-TCL_COMMIT=c655b4770b1d6d32a8cbffd6cef59db6029fe19e
+TCL_COMMIT=b68a376288c31fda7ec6b0ff8c41d33e39be095f
 TK_COMMIT=584f8fcf62c320d7c341e77171188cb4d79c3725
 RUNTIME_TAG=20251108
 RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
@@ -58,8 +58,10 @@ if [ ! -f "$TCLTK/lib/libtcl9tk9.0.so" ]; then
     rm -rf "$CACHE/src" "$TCLTK"
     for repo in tcl:$TCL_COMMIT tk:$TK_COMMIT; do
         name="${repo%%:*}" commit="${repo#*:}"
-        git -c advice.detachedHead=false clone -q --depth 1 --branch "$TCLTK_TAG" \
-            "https://github.com/tcltk/$name" "$CACHE/src/$name"
+        # Par commit et non par étiquette : celle de Tcl a déjà été déplacée par ses auteurs
+        git init -q "$CACHE/src/$name"
+        git -C "$CACHE/src/$name" fetch -q --depth 1 "https://github.com/tcltk/$name" "$commit"
+        git -C "$CACHE/src/$name" -c advice.detachedHead=false checkout -q FETCH_HEAD
         [ "$(git -C "$CACHE/src/$name" rev-parse HEAD)" = "$commit" ] || { echo "Commit inattendu pour $name" >&2; exit 1; }
     done
     echo "Compilation de Tcl/Tk ($TCLTK_TAG, Xft)"
