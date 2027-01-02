@@ -109,12 +109,16 @@ def _post_first(url, bodies):
 
 def find_endpoints(data):
     """Points d'accès dans la réponse de négociation, quelle que soit son enveloppe ({data: …}, liste…).
+    Kick range maintenant l'adresse dans « credentials » : elle est remontée à côté de « provider ».
 
-    Endpoints in the negotiation response, whatever its envelope ({data: …}, list…)."""
+    Endpoints in the negotiation response, whatever its envelope ({data: …}, list…).
+    Kick now puts the address in "credentials": it is moved up next to "provider"."""
     found = []
 
     def walk(node):
         if isinstance(node, dict):
+            if "provider" in node and isinstance(node.get("credentials"), dict):
+                node = {**node["credentials"], **{k: v for k, v in node.items() if k != "credentials"}}
             if "provider" in node and any(k in node for k in ("endpoint", "url", "app_key", "host")):
                 found.append(node)
             for v in node.values():
@@ -235,7 +239,9 @@ class KickChannel(Connection):
             try:
                 found = find_endpoints(_post_first(url, negotiate_bodies(self.client_id)))
                 if found:
-                    return found + fallback
+                    # Pas de second essai sur la même adresse / no second try on the same address
+                    known = {e.get("endpoint") or e.get("url") for e in found}
+                    return found + [e for e in fallback if e["endpoint"] not in known]
             except (HttpError, OSError, ValueError) as e:
                 log.info("Kick : négociation %s : %s", url, e)
         return fallback

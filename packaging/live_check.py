@@ -5,7 +5,10 @@ services, en lecture seule et sans compte. Il sert à la vérification quotidien
 savoir qu'un protocole non documenté a changé avant que les utilisateurs ne le voient.
 
 Pour chaque plateforme, il essaie quelques chaînes connues l'une après l'autre :
-- Twitch et Kick réussissent si une chaîne se connecte et reçoit au moins un message ;
+- Twitch et Kick réussissent si une chaîne se connecte et reçoit au moins un message. Pour Kick, ce sont les
+  chaînes les plus regardées du moment : le chat d'une chaîne hors ligne est souvent muet, ce qui n'est pas une
+  panne. Si Kick ne donne pas cette liste, les chaînes connues servent, et une connexion réussie suffit quand
+  aucune n'est en direct ;
 - Steam TV réussit si la page d'une chaîne donne son steamid et que l'API répond (diffusion ou hors ligne),
   car ses chaînes sont souvent hors ligne.
 Code de sortie 0 si tout va bien, 1 sinon ; le résumé est écrit en Markdown (pour le ticket ouvert par la CI).
@@ -17,7 +20,9 @@ read-only and without an account. It is used by the daily CI check (live-check.y
 protocol has changed before users see it.
 
 For each platform, it tries a few well-known channels one after the other:
-- Twitch and Kick pass if a channel connects and receives at least one message;
+- Twitch and Kick pass if a channel connects and receives at least one message. For Kick, these are the most
+  watched channels at that moment: an offline channel's chat is often silent, which is not an outage. If Kick does
+  not give that list, the well-known channels are used, and connecting is enough when none of them is live;
 - Steam TV passes if a channel's page gives its steamid and the API answers (broadcasting or offline),
   because its channels are often offline.
 Exit code 0 if all is well, 1 otherwise; the summary is written in Markdown (for the issue opened by the CI).
@@ -41,6 +46,11 @@ CHANNELS = {
     "kick": ["xqc", "adinross", "trainwreckstv", "amouranth", "cuffem"],
     "steamtv": ["esl", "dota2", "csgo", "pgl", "steamtv"],
 }
+# Chaînes en direct, les plus regardées d'abord : l'API du site, puis l'ancienne
+# Live channels, most watched first: the website's API, then the old one
+KICK_LIVE_URLS = ["https://web.kick.com/api/v1/livestreams?limit=10&sort=viewer_count_desc",
+                  "https://kick.com/stream/livestreams/en?page=1&limit=10&sort=desc"]
+KICK_LIVE_COUNT = 5
 CONNECT_TIMEOUT = 45  # s
 MESSAGE_TIMEOUT = 90  # s, après la connexion / after connecting
 
@@ -85,14 +95,56 @@ def check_twitch(channel):
     return ok and n > 0, f"connecté={ok}, messages={n}" + (f", erreur={err}" if err else "")
 
 
+def find_live_slugs(data):
+    """Noms des chaînes d'une liste de lives Kick, de la plus à la moins regardée.
+
+    Channel names in a Kick list of live streams, from most to least watched."""
+    found = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            channel, viewers = node.get("channel"), node.get("viewer_count")
+            if isinstance(channel, dict) and channel.get("slug") and isinstance(viewers, int):
+                slug = str(channel["slug"]).lower()
+                found[slug] = max(viewers, found.get(slug, 0))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(data)
+    return sorted(found, key=found.get, reverse=True)
+
+
+def kick_channels():
+    """Chaînes Kick à essayer : celles en direct maintenant, sinon les chaînes connues.
+
+    Kick channels to try: those live right now, otherwise the well-known ones."""
+    for url in KICK_LIVE_URLS:
+        try:
+            slugs = find_live_slugs(http(url, headers=kick.HEADERS))
+        except Exception as e:  # liste non documentée : son absence n'est pas une panne du chat
+                                # undocumented list: its absence is not a chat outage
+            print(f"kick     liste des lives : {e!r}"[:240], flush=True)
+            continue
+        if slugs:
+            return slugs[:KICK_LIVE_COUNT]
+    return CHANNELS["kick"]
+
+
 def check_kick(channel):
+    """True : un message reçu ; None : connecté mais chaîne hors ligne, donc rien à conclure ; False : panne.
+
+    True: a message received; None: connected but the channel is offline, so nothing to conclude; False: outage."""
     events = queue.Queue()
     conn = kick.KickChannel(events.put, channel).start()
     try:
         ok, n, err = _watch(events, channel, True, time.time() + CONNECT_TIMEOUT)
+        live = bool((conn.info or {}).get("live"))
     finally:
         conn.stop()
-    return ok and n > 0, f"connecté={ok}, messages={n}" + (f", erreur={err}" if err else "")
+    passed = None if ok and not n and not live else ok and n > 0
+    return passed, (f"en direct={live}, connecté={ok}, messages={n}" + (f", erreur={err}" if err else ""))
 
 
 def check_steamtv(channel):
@@ -157,25 +209,30 @@ def main(argv=None):
     platforms = args.platform or list(CHECKS)
     lines, failed = ["| Plateforme | Résultat | Détail |", "|---|---|---|"], []
     for platform in platforms:
-        tried = []
+        tried, results = [], []
         diagnosed = False
-        for channel in CHANNELS[platform]:
+        for channel in kick_channels() if platform == "kick" else CHANNELS[platform]:
             try:
                 passed, detail = CHECKS[platform](channel)
             except Exception as e:  # le script doit toujours finir son résumé / the script must always finish
                 passed, detail = False, f"exception : {e!r}"
-            if not passed and platform == "kick" and not diagnosed:
+            results.append(passed)
+            if passed is False and platform == "kick" and not diagnosed:
                 diagnosed = True
                 try:
                     detail += f" ; diagnostic : {diagnose_kick(channel)}"
                 except Exception as e:  # le diagnostic ne doit jamais casser le check / must never break the check
                     detail += f" ; diagnostic impossible : {e!r}"
             tried.append(f"{channel} ({detail})")
-            print(f"{platform:8} {channel:15} {'OK' if passed else 'échec'} : {detail}", flush=True)
+            print(f"{platform:8} {channel:15} {'OK' if passed else 'hors ligne' if passed is None else 'échec'} : "
+                  f"{detail}", flush=True)
             if passed:
                 break
         else:
-            failed.append(platform)
+            # Que des chaînes hors ligne, toutes connectées : rien ne montre une panne
+            # Only offline channels, all connected: nothing shows an outage
+            if any(passed is False for passed in results):
+                failed.append(platform)
         lines.append(f"| {platform} | {'échec' if platform in failed else 'OK'} | {'<br>'.join(tried)} |")
     summary = "\n".join(lines) + "\n"
     if args.summary:
